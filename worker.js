@@ -9,12 +9,7 @@ export default {
       return new Response("Method not allowed", { status: 405 });
     }
 
-    if (
-      env.WEBHOOK_SECRET &&
-      request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET
-    ) {
-      return new Response("Unauthorized", { status: 401 });
-    }
+    
 
     try {
       const update = await request.json();
