@@ -199,7 +199,6 @@ function getImageQuery(text) {
   return query ? query.slice(0, 250) : "photograph";
 }
 
-// Проверяем URL изображения.
 function validImageUrl(value) {
   try {
     const url = new URL(value);
@@ -209,7 +208,6 @@ function validImageUrl(value) {
   }
 }
 
-// Подбираем наиболее подходящее изображение из Pinterest.
 function getBestPinImage(pin) {
   const images = Array.isArray(pin.images) ? pin.images : [];
 
@@ -228,7 +226,6 @@ function getBestPinImage(pin) {
   return null;
 }
 
-// Оцениваем соответствие результата запросу.
 function scorePin(pin, query) {
   const content = [
     pin.title || "",
@@ -252,7 +249,7 @@ function scorePin(pin, query) {
   return score;
 }
 
-// Поиск только через Pinterest / Tapline.
+// Исправленный Pinterest-запрос: без параметра limit.
 async function pinterestSearch(env, query) {
   if (!env.TAPLINE_API_KEY) {
     throw new Error("Не найден TAPLINE_API_KEY в Cloudflare Secrets.");
@@ -260,7 +257,7 @@ async function pinterestSearch(env, query) {
 
   const params = new URLSearchParams({
     query,
-    limit: "10"
+    trim: "true"
   });
 
   const response = await fetch(
@@ -290,22 +287,23 @@ async function pinterestSearch(env, query) {
     throw new Error("Pinterest вернул некорректный ответ.");
   }
 
-  const pins = Array.isArray(data.pins) ? data.pins : [];
+  const pins = Array.isArray(data.pins)
+    ? data.pins
+    : Array.isArray(data.data?.pins)
+      ? data.data.pins
+      : [];
 
-  const results = pins.map(pin => ({
+  return pins.map(pin => ({
     title: String(pin.title || pin.description || "Pinterest"),
     description: String(pin.description || pin.alt_text || ""),
-    url: String(pin.url || ""),
+    url: String(pin.url || pin.link || ""),
     image: getBestPinImage(pin),
     score: scorePin(pin, query)
   }))
     .filter(pin => pin.image && validImageUrl(pin.image))
     .sort((a, b) => b.score - a.score);
-
-  return results;
 }
 
-// Обработка запроса изображения.
 async function handleImageRequest(env, chatId, text) {
   const query = getImageQuery(text);
 
@@ -339,7 +337,6 @@ async function handleImageRequest(env, chatId, text) {
     return true;
   }
 
-  // Отправляем только один наиболее подходящий результат.
   const best = pins[0];
 
   try {
@@ -622,7 +619,6 @@ async function handleMessage(env, message) {
     if (handled) return;
   }
 
-  // Сначала проверяем запрос изображений.
   const imageHandled = await handleImageRequest(env, chatId, text);
 
   if (imageHandled) return;
