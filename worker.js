@@ -36,7 +36,9 @@ export default {
 
       chatId = message.chat.id;
       const userText = message.text.trim();
-      const memoryKey = `chat:${chatId}`;
+      const styleKey = `style:${chatId}`;
+      const savedStyle = await env.BOT_MEMORY.get(styleKey);
+      const userStyle = savedStyle || "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
 
       if (userText === "/start") {
         await sendTelegram(
