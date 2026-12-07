@@ -2,9 +2,7 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = "openai/gpt-oss-20b";
 const TAVILY_URL = "https://api.tavily.com/search";
-
-const OPENVERSE_URL = "https://api.openverse.org/v1/images/";
-const WIKIMEDIA_URL = "https://commons.wikimedia.org/w/api.php";
+const TAPLINE_URL = "https://api.tapline.sh/v2/pinterest/search";
 
 const PERSONALITY = `
 Ты — живой, дружелюбный и умный собеседник.
@@ -172,13 +170,13 @@ function explicitlyRequestsSearch(text) {
   ].some(pattern => pattern.test(text));
 }
 
-// Определяем запросы фотографий, карт, схем и скриншотов.
+// Распознаём запросы изображений и карт.
 function getImageQuery(text) {
   const requestPattern =
     /(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать|send me|show me|find me)/i;
 
   const imagePattern =
-    /(фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карт[ауы]|карты|map|maps|скриншот|скрин|screenshot|схем[ауые])/i;
+    /(фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карту|карта|карты|map|maps|скриншот|скрин|screenshot|схему|схема)/i;
 
   if (!requestPattern.test(text) || !imagePattern.test(text)) {
     return null;
@@ -191,18 +189,17 @@ function getImageQuery(text) {
       ""
     )
     .replace(
-      /(мне|пожалуйста|фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карт[ауы]|карты|map|maps|скриншот|скрин|screenshot|схем[ауые])/ig,
+      /(мне|пожалуйста|фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карту|карта|карты|map|maps|скриншот|скрин|screenshot|схему|схема)/ig,
       ""
     )
     .replace(/[«»"'!?.,]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!query) return "photograph";
-
-  return query.slice(0, 250);
+  return query ? query.slice(0, 250) : "photograph";
 }
 
+// Проверяем URL изображения.
 function validImageUrl(value) {
   try {
     const url = new URL(value);
@@ -212,125 +209,103 @@ function validImageUrl(value) {
   }
 }
 
-// Поиск изображений через Openverse.
-async function openverseImages(query) {
+// Подбираем наиболее подходящее изображение из Pinterest.
+function getBestPinImage(pin) {
+  const images = Array.isArray(pin.images) ? pin.images : [];
+
+  const valid = images
+    .filter(item => item && validImageUrl(item.url))
+    .sort((a, b) => {
+      const aSize = (Number(a.width) || 0) * (Number(a.height) || 0);
+      const bSize = (Number(b.width) || 0) * (Number(b.height) || 0);
+      return bSize - aSize;
+    });
+
+  if (valid.length) return valid[0].url;
+
+  if (validImageUrl(pin.image)) return pin.image;
+
+  return null;
+}
+
+// Оцениваем соответствие результата запросу.
+function scorePin(pin, query) {
+  const content = [
+    pin.title || "",
+    pin.description || "",
+    pin.alt_text || "",
+    pin.auto_alt_text || ""
+  ].join(" ").toLowerCase();
+
+  const words = query.toLowerCase()
+    .split(/[\s,.-]+/)
+    .filter(word => word.length >= 2);
+
+  if (!words.length) return 0;
+
+  let score = 0;
+
+  for (const word of words) {
+    if (content.includes(word)) score += 1;
+  }
+
+  return score;
+}
+
+// Поиск только через Pinterest / Tapline.
+async function pinterestSearch(env, query) {
+  if (!env.TAPLINE_API_KEY) {
+    throw new Error("Не найден TAPLINE_API_KEY в Cloudflare Secrets.");
+  }
+
   const params = new URLSearchParams({
-    q: query,
-    page_size: "10",
-    mature: "false"
+    query,
+    limit: "10"
   });
 
   const response = await fetch(
-    `${OPENVERSE_URL}?${params.toString()}`,
+    `${TAPLINE_URL}?${params.toString()}`,
     {
+      method: "GET",
       headers: {
+        "X-API-Key": env.TAPLINE_API_KEY,
         "Accept": "application/json"
       }
     }
   );
 
-  if (!response.ok) {
-    throw new Error(`Openverse HTTP ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  return (data.results || []).map(item => ({
-    url: item.thumbnail || item.url,
-    title: item.title || "Изображение",
-    description: item.creator
-      ? `Автор: ${item.creator}`
-      : "",
-    source: "Openverse",
-    pageUrl: item.foreign_landing_url || item.detail_url || "",
-    license: item.license || ""
-  })).filter(item => validImageUrl(item.url));
-}
-
-// Поиск изображений через Wikimedia Commons.
-async function wikimediaImages(query) {
-  const params = new URLSearchParams({
-    action: "query",
-    format: "json",
-    formatversion: "2",
-    generator: "search",
-    gsrsearch: query,
-    gsrnamespace: "6",
-    gsrlimit: "10",
-    prop: "imageinfo",
-    iiprop: "url|extmetadata",
-    iiurlwidth: "1280"
-  });
-
-  const response = await fetch(
-    `${WIKIMEDIA_URL}?${params.toString()}`,
-    {
-      headers: {
-        "Accept": "application/json",
-        "User-Agent": "TelegramAIBot/1.0"
-      }
-    }
-  );
+  const raw = await response.text();
 
   if (!response.ok) {
-    throw new Error(`Wikimedia HTTP ${response.status}`);
+    throw new Error(
+      `Pinterest API HTTP ${response.status}: ${raw.slice(0, 500)}`
+    );
   }
 
-  const data = await response.json();
-  const pages = data.query?.pages || [];
+  let data;
 
-  return pages.map(page => {
-    const info = page.imageinfo?.[0];
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error("Pinterest вернул некорректный ответ.");
+  }
 
-    if (!info) return null;
+  const pins = Array.isArray(data.pins) ? data.pins : [];
 
-    const metadata = info.extmetadata || {};
+  const results = pins.map(pin => ({
+    title: String(pin.title || pin.description || "Pinterest"),
+    description: String(pin.description || pin.alt_text || ""),
+    url: String(pin.url || ""),
+    image: getBestPinImage(pin),
+    score: scorePin(pin, query)
+  }))
+    .filter(pin => pin.image && validImageUrl(pin.image))
+    .sort((a, b) => b.score - a.score);
 
-    return {
-      url: info.thumburl || info.url,
-      title: String(page.title || "Изображение")
-        .replace(/^File:/, ""),
-      description: "",
-      source: "Wikimedia Commons",
-      pageUrl: info.descriptionurl || "",
-      license: metadata.LicenseShortName?.value || ""
-    };
-  }).filter(item => item && validImageUrl(item.url));
+  return results;
 }
 
-// Объединяем результаты двух поисковиков.
-async function searchImages(query) {
-  const results = await Promise.allSettled([
-    openverseImages(query),
-    wikimediaImages(query)
-  ]);
-
-  const images = [];
-
-  for (const result of results) {
-    if (result.status === "fulfilled") {
-      images.push(...result.value);
-    }
-  }
-
-  const unique = [];
-  const seen = new Set();
-
-  for (const image of images) {
-    if (!image.url || seen.has(image.url)) continue;
-
-    seen.add(image.url);
-    unique.push(image);
-  }
-
-  return {
-    images: unique.slice(0, 10),
-    openverseFailed: results[0].status === "rejected",
-    wikimediaFailed: results[1].status === "rejected"
-  };
-}
-
-// Отправляем найденные изображения в Telegram.
+// Обработка запроса изображения.
 async function handleImageRequest(env, chatId, text) {
   const query = getImageQuery(text);
 
@@ -341,87 +316,44 @@ async function handleImageRequest(env, chatId, text) {
     action: "upload_photo"
   }).catch(() => {});
 
-  let searchResult;
+  let pins;
 
   try {
-    searchResult = await searchImages(query);
-  } catch {
+    pins = await pinterestSearch(env, query);
+  } catch (error) {
     await sendMessage(
       env,
       chatId,
-      "Не удалось выполнить поиск изображений. Попробуй немного позже."
+      "Не получилось выполнить поиск в Pinterest.\n\nПричина: " +
+      String(error.message || error).slice(0, 500)
     );
     return true;
   }
 
-  const images = searchResult.images;
-
-  if (!images.length) {
-    if (searchResult.openverseFailed && searchResult.wikimediaFailed) {
-      await sendMessage(
-        env,
-        chatId,
-        "Оба источника изображений временно не отвечают. Попробуй немного позже."
-      );
-    } else {
-      await sendMessage(
-        env,
-        chatId,
-        "Не нашёл подходящих изображений по запросу: " + query
-      );
-    }
-
-    return true;
-  }
-
-  let sent = 0;
-  const failedLinks = [];
-
-  for (const image of images) {
-    if (sent >= 5) break;
-
-    let caption = image.title || `Изображение: ${query}`;
-
-    if (image.description) {
-      caption += `\n${image.description}`;
-    }
-
-    caption += `\nИсточник: ${image.source}`;
-
-    if (image.license) {
-      caption += `\nЛицензия: ${image.license}`;
-    }
-
-    if (image.pageUrl) {
-      caption += `\nОригинал: ${image.pageUrl}`;
-    }
-
-    try {
-      await sendPhoto(env, chatId, image.url, caption);
-      sent++;
-    } catch {
-      if (image.pageUrl) {
-        failedLinks.push(image.pageUrl);
-      }
-    }
-  }
-
-  if (sent === 0) {
-    let message =
-      "Я нашёл изображения, но Telegram не смог загрузить их напрямую.";
-
-    if (failedLinks.length) {
-      message += "\n\nСсылки на найденные материалы:\n" +
-        failedLinks.slice(0, 5).join("\n");
-    }
-
-    await sendMessage(env, chatId, message);
-  } else {
+  if (!pins.length) {
     await sendMessage(
       env,
       chatId,
-      `Готово! Нашёл и отправил ${sent} изображений по запросу: ${query}`
+      `Pinterest не нашёл подходящих изображений по запросу: ${query}`
     );
+    return true;
+  }
+
+  // Отправляем только один наиболее подходящий результат.
+  const best = pins[0];
+
+  try {
+    let caption = best.title.slice(0, 450);
+
+    if (best.description && best.description !== best.title) {
+      caption += "\n\n" + best.description.slice(0, 350);
+    }
+
+    if (best.url.startsWith("https://")) {
+      caption += "\n\nОткрыть пин: " + best.url;
+    }
+
+    await sendPhoto(env, chatId, best.image, caption);
 
     const history = await getHistory(env, chatId);
 
@@ -429,11 +361,18 @@ async function handleImageRequest(env, chatId, text) {
       { role: "user", content: text.slice(0, MAX_MESSAGE_LENGTH) },
       {
         role: "assistant",
-        content: `Отправил ${sent} изображений по запросу: ${query}`
+        content: `Нашёл изображение в Pinterest по запросу: ${query}`
       }
     );
 
     await saveHistory(env, chatId, history);
+
+  } catch {
+    const fallback =
+      `Нашёл пин в Pinterest, но Telegram не смог загрузить изображение.\n\n` +
+      `${best.title}\n${best.url}`;
+
+    await sendMessage(env, chatId, fallback);
   }
 
   return true;
@@ -570,7 +509,7 @@ async function handleCommand(env, chatId, text) {
       env,
       chatId,
       "Привет! 👋 Я на связи.\n\n" +
-      "Можем общаться, шутить, обсуждать что угодно, искать информацию и отправлять фотографии.\n\n" +
+      "Можем общаться, шутить, обсуждать что угодно, искать информацию и находить изображения в Pinterest.\n\n" +
       "Команды:\n" +
       "/reset — очистить историю\n" +
       "/memory — посмотреть память\n" +
