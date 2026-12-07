@@ -36,7 +36,23 @@ export default {
 
       chatId = message.chat.id;
       const userText = message.text.trim();
-      const styleRequest =
+  const styleData = await stylePrompt.json();
+  const newStyle = styleData.choices?.[0]?.message?.content?.trim();
+
+  if (newStyle) {
+    await env.BOT_MEMORY.put(styleKey, newStyle);
+    await sendTelegram(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "Понял! Меняю стиль общения. 😎\n\nТеперь: " + newStyle
+    );
+    return new Response("OK");
+  }
+}
+      const styleKey = `style:${chatId}`;
+      const savedStyle = await env.BOT_MEMORY.get(styleKey);
+      const userStyle = savedStyle || "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
+    const styleRequest =
   /(?:общайся|разговаривай|говори|будь|отвечай)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText);
 
 if (styleRequest) {
@@ -62,22 +78,6 @@ if (styleRequest) {
     })
   });
 
-  const styleData = await stylePrompt.json();
-  const newStyle = styleData.choices?.[0]?.message?.content?.trim();
-
-  if (newStyle) {
-    await env.BOT_MEMORY.put(styleKey, newStyle);
-    await sendTelegram(
-      env.TELEGRAM_BOT_TOKEN,
-      chatId,
-      "Понял! Меняю стиль общения. 😎\n\nТеперь: " + newStyle
-    );
-    return new Response("OK");
-  }
-}
-      const styleKey = `style:${chatId}`;
-      const savedStyle = await env.BOT_MEMORY.get(styleKey);
-      const userStyle = savedStyle || "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
 
       if (userText === "/start") {
         await sendTelegram(
