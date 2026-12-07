@@ -16,8 +16,15 @@ export default {
 
     try {
       if (!env.TELEGRAM_BOT_TOKEN) {
-        console.error("Missing TELEGRAM_BOT_TOKEN secret");
-        return new Response("Configuration error", { status: 200 });
+        throw new Error("Missing TELEGRAM_BOT_TOKEN");
+      }
+
+      if (!env.GROQ_API_KEY) {
+        throw new Error("Missing GROQ_API_KEY");
+      }
+
+      if (!env.BOT_MEMORY) {
+        throw new Error("Missing BOT_MEMORY KV binding");
       }
 
       const update = await request.json();
@@ -29,20 +36,44 @@ export default {
 
       chatId = message.chat.id;
       const userText = message.text.trim();
+      const memoryKey = `chat:${chatId}`;
 
       if (userText === "/start") {
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Привет! Я снова на связи 🤖\n\nНапиши мне любой вопрос!"
+          "Привет! Я снова на связи 🤖\n\nТеперь я могу запоминать нашу переписку. Напиши мне любой вопрос!"
         );
         return new Response("OK");
       }
 
-      if (!env.GROQ_API_KEY) {
-        throw new Error("Missing GROQ_API_KEY secret");
+      if (userText === "/reset") {
+        await env.BOT_MEMORY.delete(memoryKey);
+
+        await sendTelegram(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          "Память нашей переписки очищена 🧹"
+        );
+
+        return new Response("OK");
       }
 
+      // Загружаем предыдущую переписку
+      let history = [];
+
+      const savedMemory = await env.BOT_MEMORY.get(memoryKey);
+
+      if (savedMemory) {
+        try {
+          history = JSON.parse(savedMemory);
+          if (!Array.isArray(history)) history = [];
+        } catch {
+          history = [];
+        }
+      }
+
+      // Отправляем Groq историю и новое сообщение
       const groqResponse = await fetch(GROQ_URL, {
         method: "POST",
         headers: {
@@ -54,8 +85,13 @@ export default {
           messages: [
             {
               role: "system",
-              content: "Ты полезный, дружелюбный AI-помощник. Отвечай на русском языке."
+              content:
+                "Ты полезный, дружелюбный AI-помощник. Отвечай на русском языке. " +
+                "Учитывай предыдущую переписку и используй её, чтобы помнить факты, " +
+                "которые пользователь рассказывал о себе. Не утверждай, что не помнишь " +
+                "разговор, если информация есть в переданной истории."
             },
+            ...history,
             {
               role: "user",
               content: userText
@@ -68,29 +104,36 @@ export default {
       const groqData = await groqResponse.json().catch(() => ({}));
 
       if (!groqResponse.ok) {
-        const apiMessage =
-          groqData.error?.message ||
-          `Groq API returned HTTP ${groqResponse.status}`;
-        console.error("Groq API error:", groqResponse.status, apiMessage);
+        console.error("Groq API error:", groqData);
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Не удалось получить ответ от AI-сервиса. Попробуй ещё раз чуть позже."
+          "Не удалось получить ответ от AI-сервиса. Попробуй ещё раз."
         );
         return new Response("OK");
       }
 
-      const answer = groqData.choices?.[0]?.message?.content?.trim();
+      const answer =
+        groqData.choices?.[0]?.message?.content?.trim();
 
       if (!answer) {
-        console.error("Groq returned an empty answer");
-        await sendTelegram(
-          env.TELEGRAM_BOT_TOKEN,
-          chatId,
-          "AI-сервис вернул пустой ответ. Попробуй задать вопрос ещё раз."
-        );
-        return new Response("OK");
+        throw new Error("Groq returned an empty answer");
       }
+
+      // Сохраняем вопрос и ответ в память
+      history.push(
+        { role: "user", content: userText },
+        { role: "assistant", content: answer }
+      );
+
+      // Храним последние 20 сообщений
+      history = history.slice(-20);
+
+      await env.BOT_MEMORY.put(
+        memoryKey,
+        JSON.stringify(history),
+        { expirationTtl: 2592000 }
+      );
 
       await sendTelegram(
         env.TELEGRAM_BOT_TOKEN,
@@ -99,18 +142,22 @@ export default {
       );
 
       return new Response("OK");
+
     } catch (error) {
-      console.error("Bot processing error:", error?.stack || error?.message || String(error));
+      console.error(
+        "Bot processing error:",
+        error?.stack || error?.message || String(error)
+      );
 
       if (chatId !== null && env.TELEGRAM_BOT_TOKEN) {
         try {
           await sendTelegram(
             env.TELEGRAM_BOT_TOKEN,
             chatId,
-            "Извини, сейчас возникла техническая ошибка. Попробуй ещё раз немного позже."
+            "Извини, возникла техническая ошибка. Попробуй ещё раз."
           );
         } catch (telegramError) {
-          console.error("Telegram error notification failed:", telegramError?.message || String(telegramError));
+          console.error("Telegram error:", telegramError);
         }
       }
 
@@ -120,22 +167,26 @@ export default {
 };
 
 async function sendTelegram(token, chatId, text) {
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text
-    })
-  });
+  const response = await fetch(
+    `https://api.telegram.org/bot${token}/sendMessage`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text
+      })
+    }
+  );
 
   const result = await response.json().catch(() => ({}));
 
   if (!response.ok || result.ok === false) {
     throw new Error(
-      result.description || `Telegram sendMessage returned HTTP ${response.status}`
+      result.description ||
+      `Telegram returned HTTP ${response.status}`
     );
   }
 }
