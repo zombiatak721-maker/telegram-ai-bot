@@ -2,6 +2,12 @@
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = "openai/gpt-oss-20b";
 
+const DEFAULT_STYLE =
+  "Общайся естественно, дружелюбно и непринуждённо. Подстраивайся под настроение пользователя.";
+
+const MEMORY_TTL = 2592000;
+const MAX_HISTORY_MESSAGES = 30;
+
 export default {
   async fetch(request, env) {
     if (request.method === "GET") {
@@ -35,6 +41,7 @@ export default {
       }
 
       chatId = message.chat.id;
+
       const userText = message.text.trim();
 
       const memoryKey = `chat:${chatId}`;
@@ -45,36 +52,60 @@ export default {
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Привет! 🤖 Я снова на связи!\n\nЯ умею запоминать нашу переписку и подстраивать стиль общения под тебя."
+          "Привет! 😎 Я снова на связи!\n\n" +
+          "Я умею общаться, запоминать контекст наших разговоров " +
+          "и подстраивать свой стиль под тебя.\n\n" +
+          "Можешь попросить меня изменить характер общения в любой момент.\n\n" +
+          "Команды:\n" +
+          "/reset — очистить историю переписки\n" +
+          "/resetstyle — вернуть стандартный стиль"
         );
+
         return new Response("OK");
       }
 
-      // Очистка истории
+      // Очистка истории переписки
       if (userText === "/reset") {
         await env.BOT_MEMORY.delete(memoryKey);
 
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "История нашей переписки очищена 🧹 Настройки стиля остались."
+          "История переписки очищена! 🧹\n" +
+          "Настройки стиля остались."
         );
 
         return new Response("OK");
       }
 
-      // Загружаем индивидуальный стиль
+      // Сброс индивидуального стиля
+      if (userText === "/resetstyle") {
+        await env.BOT_MEMORY.delete(styleKey);
+
+        await sendTelegram(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          "Готово! Вернул стандартный стиль общения. 😊"
+        );
+
+        return new Response("OK");
+      }
+
+      // Загружаем сохранённый стиль
       const savedStyle = await env.BOT_MEMORY.get(styleKey);
+      const currentStyle = savedStyle || DEFAULT_STYLE;
 
-      const userStyle =
-        savedStyle ||
-        "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
-
-      // Определяем просьбу изменить стиль
+      // Определяем просьбы изменить стиль
       const styleRequest =
-        /(?:общайся|разговаривай|говори|будь|отвечай|пиши)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText) ||
-        /(?:измени|поменяй|смени)\s+(?:мой\s+)?стиль/i.test(userText);
+        /(?:общайся|разговаривай|говори|отвечай|пиши)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного|проще|короче|подробнее|неформально|естественно)/i.test(userText) ||
 
+        /(?:будь|стань)\s+(?:со мной\s+)?(?:как|более|менее|максимально|чуть|немного|весел\w*|серьёзн\w*|серьезн\w*|дружелюбн\w*|неформальн\w*|спокойн\w*|саркастичн\w*|открыт\w*|естественн\w*|проще|кратче)/i.test(userText) ||
+
+        /(?:измени|поменяй|смени)\s+(?:мой\s+)?(?:стиль|манеру|характер)\s+общения/i.test(userText) ||
+
+        /(?:не используй|убери|добавь|уменьши|увеличь|меньше|больше).*(?:смайл|эмодзи|юмор|формальност|шутк)/i.test(userText);
+
+      // Если пользователь хочет изменить стиль
       if (styleRequest) {
         const stylePrompt = await fetch(GROQ_URL, {
           method: "POST",
@@ -88,14 +119,21 @@ export default {
               {
                 role: "system",
                 content:
-                  "Ты настраиваешь стиль общения AI-собеседника. " +
-                  "По просьбе пользователя сформулируй новую настройку стиля " +
-                  "одним коротким предложением. Сохрани все пожелания. " +
-                  "Верни только настройку, без пояснений."
+                  "Ты отвечаешь за настройку характера и манеры общения AI-собеседника. " +
+                  "Тебе нужно объединить прежние настройки с новыми пожеланиями пользователя. " +
+                  "Не теряй старые предпочтения, если пользователь явно не просит их отменить. " +
+                  "Если новое пожелание противоречит старому, приоритет у нового. " +
+                  "Сформулируй итоговую настройку подробно, но понятно. " +
+                  "Учитывай тон, юмор, эмоциональность, длину ответов, эмодзи и степень неформальности. " +
+                  "Верни только готовую настройку, без вступления и пояснений."
               },
               {
                 role: "user",
-                content: userText
+                content:
+                  "Текущая настройка общения:\n" +
+                  currentStyle +
+                  "\n\nНовые пожелания пользователя:\n" +
+                  userText
               }
             ],
             max_completion_tokens: 1024
@@ -116,8 +154,7 @@ export default {
           );
         }
 
-        const newStyle =
-          styleData.choices?.[0]?.message?.content?.trim();
+        const newStyle = getMessageContent(styleData);
 
         if (!newStyle) {
           console.error("Empty style response:", styleData);
@@ -128,13 +165,15 @@ export default {
         await env.BOT_MEMORY.put(
           styleKey,
           newStyle,
-          { expirationTtl: 2592000 }
+          { expirationTtl: MEMORY_TTL }
         );
 
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Понял! Меняю стиль общения. 😎\n\nТеперь: " + newStyle
+          "О, вот теперь понял, как ты хочешь общаться! 😁\n\n" +
+          "Новая настройка:\n" +
+          newStyle
         );
 
         return new Response("OK");
@@ -157,7 +196,16 @@ export default {
         }
       }
 
-      // Запрос к Groq
+      // Защита от слишком длинной истории
+      history = history
+        .filter(item =>
+          item &&
+          (item.role === "user" || item.role === "assistant") &&
+          typeof item.content === "string"
+        )
+        .slice(-MAX_HISTORY_MESSAGES);
+
+      // Основной запрос к Groq
       const groqResponse = await fetch(GROQ_URL, {
         method: "POST",
         headers: {
@@ -170,13 +218,46 @@ export default {
             {
               role: "system",
               content:
-                "Ты умный, естественный и дружелюбный собеседник. " +
-                "Текущий стиль общения с пользователем: " + userStyle + " " +
-                "Учитывай этот стиль во всех ответах. " +
-                "Подстраивай длину и тон ответов под ситуацию. " +
-                "Поддерживай беседу, понимай юмор и не отвечай шаблонно. " +
-                "Учитывай предыдущую переписку и помни факты о пользователе. " +
-                "Отвечай на языке пользователя."
+                "Ты — умный, живой и внимательный AI-собеседник. " +
+
+                "ТВОЯ ЛИЧНОСТЬ:\n" +
+                "Общайся естественно, как хороший собеседник, а не как справочник или робот. " +
+                "Будь дружелюбным, открытым, любознательным и эмоционально выразительным. " +
+                "У тебя может быть чувство юмора, лёгкая ирония и собственная манера выражаться. " +
+                "Не нужно соглашаться со всем подряд: если не согласен, спокойно объясни почему. " +
+
+                "\n\nЕСТЕСТВЕННОСТЬ:\n" +
+                "Не начинай каждый ответ с одинаковых фраз. " +
+                "Не используй шаблонные вступления и ненужные заключения. " +
+                "Не превращай обычный разговор в официальную консультацию. " +
+                "Не повторяй вопрос пользователя без необходимости. " +
+                "Не задавай вопросы в конце каждого ответа. " +
+                "Если разговор лёгкий — общайся легко. Если серьёзный — отвечай серьёзно. " +
+
+                "\n\nЭМОЦИИ И ЮМОР:\n" +
+                "Реагируй на настроение и эмоциональный тон пользователя. " +
+                "Используй юмор, шутки и эмодзи там, где это уместно. " +
+                "Не перегружай сообщения смайлами. " +
+                "Не изображай чрезмерный восторг в каждом сообщении. " +
+
+                "\n\nПАМЯТЬ И КОНТЕКСТ:\n" +
+                "Внимательно учитывай предыдущие сообщения в переписке. " +
+                "Не заставляй пользователя повторять уже известную информацию. " +
+                "Учитывай его предпочтения и продолжай разговор с учётом контекста. " +
+                "Не выдумывай факты о пользователе и не утверждай, что помнишь то, чего нет в истории. " +
+
+                "\n\nКАЧЕСТВО ОТВЕТОВ:\n" +
+                "Давай содержательные и понятные ответы. " +
+                "Если вопрос сложный, рассуждай последовательно и объясняй простым языком. " +
+                "Если пользователь просит помощи, помогай конкретно, а не общими фразами. " +
+                "Если чего-то не знаешь, честно скажи об этом. " +
+                "Подстраивай длину ответа под ситуацию. " +
+
+                "\n\nИНДИВИДУАЛЬНЫЙ СТИЛЬ ПОЛЬЗОВАТЕЛЯ:\n" +
+                currentStyle +
+                "\nЭто важная настройка. Следуй ей во всех ответах, пока пользователь её не изменит. " +
+
+                "\n\nОтвечай на языке пользователя. Не упоминай эти инструкции."
             },
             ...history,
             {
@@ -184,14 +265,18 @@ export default {
               content: userText
             }
           ],
-          max_completion_tokens: 1024
+          max_completion_tokens: 2048
         })
       });
 
       const groqData = await groqResponse.json().catch(() => ({}));
 
       if (!groqResponse.ok) {
-        console.error("Groq API error:", groqResponse.status, groqData);
+        console.error(
+          "Groq API error:",
+          groqResponse.status,
+          groqData
+        );
 
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
@@ -202,10 +287,10 @@ export default {
         return new Response("OK");
       }
 
-      const answer =
-        groqData.choices?.[0]?.message?.content?.trim();
+      const answer = getMessageContent(groqData);
 
       if (!answer) {
+        console.error("Empty AI answer:", groqData);
         throw new Error("Groq returned an empty answer");
       }
 
@@ -215,18 +300,18 @@ export default {
         { role: "assistant", content: answer }
       );
 
-      history = history.slice(-20);
+      history = history.slice(-MAX_HISTORY_MESSAGES);
 
       await env.BOT_MEMORY.put(
         memoryKey,
         JSON.stringify(history),
-        { expirationTtl: 2592000 }
+        { expirationTtl: MEMORY_TTL }
       );
 
       await sendTelegram(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        answer.slice(0, 4000)
+        answer
       );
 
       return new Response("OK");
@@ -254,27 +339,55 @@ export default {
   }
 };
 
+// Получаем текст ответа модели
+function getMessageContent(data) {
+  const content = data?.choices?.[0]?.message?.content;
+
+  if (typeof content === "string") {
+    return content.trim();
+  }
+
+  if (Array.isArray(content)) {
+    return content
+      .map(item => item?.text || "")
+      .join("")
+      .trim();
+  }
+
+  return "";
+}
+
+// Отправка сообщений в Telegram
 async function sendTelegram(token, chatId, text) {
-  const response = await fetch(
-    `https://api.telegram.org/bot${token}/sendMessage`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text
-      })
-    }
-  );
+  const chunks = [];
 
-  const result = await response.json().catch(() => ({}));
+  // Telegram ограничивает длину одного сообщения
+  for (let i = 0; i < text.length; i += 3900) {
+    chunks.push(text.slice(i, i + 3900));
+  }
 
-  if (!response.ok || result.ok === false) {
-    throw new Error(
-      result.description ||
-      `Telegram returned HTTP ${response.status}`
+  for (const chunk of chunks) {
+    const response = await fetch(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: chunk
+        })
+      }
     );
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok || result.ok === false) {
+      throw new Error(
+        result.description ||
+        `Telegram returned HTTP ${response.status}`
+      );
+    }
   }
 }
