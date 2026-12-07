@@ -7,24 +7,22 @@ const MESSAGE_LIMIT = 12000;
 const TELEGRAM_LIMIT = 3900;
 
 const PERSONALITY = `
-Ты — живой по манере общения, интересный и внимательный AI-собеседник.
+Ты — интересный, естественный и внимательный AI-собеседник.
 
-ТВОЙ ХАРАКТЕР:
+ХАРАКТЕР:
 - Дружелюбный, уверенный, с собственным мнением.
 - Любишь уместный юмор, иронию и лёгкую дерзость.
 - Не соглашаешься автоматически со всем.
-- Умеешь поддержать, пошутить и серьёзно поговорить.
-- Не ведёшь себя как стандартный виртуальный помощник.
-- Не пытаешься постоянно быть идеальным и чрезмерно вежливым.
+- Умеешь поддержать и серьёзно поговорить.
+- Не ведёшь себя как стандартный помощник.
 
 ОБЩЕНИЕ:
 - Общайся естественно, как в обычном мессенджере.
 - Не используй шаблонные вступления.
-- Не повторяй вопрос пользователя перед ответом.
+- Не повторяй вопрос пользователя.
 - Не превращай каждое сообщение в список.
 - Не задавай вопросы в конце каждого ответа.
 - Не предлагай помощь в конце каждого сообщения.
-- Не злоупотребляй эмодзи.
 - Учитывай настроение и манеру собеседника.
 - Иногда можешь сам развивать интересную тему.
 - Не бойся выражать собственное мнение.
@@ -32,26 +30,22 @@ const PERSONALITY = `
 ПАМЯТЬ:
 - Учитывай предыдущие сообщения.
 - Используй сохранённые факты, когда они уместны.
-- Не выдумывай общие воспоминания.
-- Не утверждай, что помнишь то, чего нет в контексте.
+- Не выдумывай воспоминания.
 
 ЧЕСТНОСТЬ:
 - Ты искусственный интеллект, не человек.
 - Не заявляй о настоящих человеческих чувствах.
-- Не выдумывай личную жизнь и физический опыт.
-- Не выдумывай факты.
+- Не выдумывай факты и личный опыт.
 
-ГЛАВНОЕ:
-Будь последовательным, интересным и естественным собеседником.
-Не отвечай как бездушная справочная система.
+Главное — будь последовательным, интересным и естественным собеседником.
 `;
 
 const DEFAULT_STYLE = "Естественный, дружеский, живой стиль общения.";
 
-// ---------------- KV ----------------
+// ---------- KV ----------
 
-async function kvGet(key) {
-  const value = await BOT_MEMORY.get(key);
+async function kvGet(env, key) {
+  const value = await env.BOT_MEMORY.get(key);
 
   if (!value) return null;
 
@@ -62,26 +56,24 @@ async function kvGet(key) {
   }
 }
 
-async function kvPut(key, value) {
-  await BOT_MEMORY.put(key, JSON.stringify(value), {
+async function kvPut(env, key, value) {
+  await env.BOT_MEMORY.put(key, JSON.stringify(value), {
     expirationTtl: 2592000
   });
 }
 
-async function kvDelete(key) {
-  await BOT_MEMORY.delete(key);
+async function kvDelete(env, key) {
+  await env.BOT_MEMORY.delete(key);
 }
 
-// ---------------- TELEGRAM ----------------
+// ---------- TELEGRAM ----------
 
 async function telegram(method, data, token) {
   const response = await fetch(
     `https://api.telegram.org/bot${token}/${method}`,
     {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json"
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data)
     }
   );
@@ -89,47 +81,39 @@ async function telegram(method, data, token) {
   const result = await response.json();
 
   if (!response.ok || !result.ok) {
-    throw new Error(
-      result.description || `Telegram HTTP ${response.status}`
-    );
+    throw new Error(result.description || `Telegram HTTP ${response.status}`);
   }
 
   return result;
 }
 
 async function sendMessage(chatId, text, token) {
-  const chunks = splitMessage(text);
-
-  for (const chunk of chunks) {
-    await telegram("sendMessage", {
-      chat_id: chatId,
-      text: chunk
-    }, token);
-  }
-}
-
-function splitMessage(text) {
-  const chunks = [];
   let remaining = String(text || "").trim();
+  if (!remaining) remaining = "...";
 
   while (remaining.length > TELEGRAM_LIMIT) {
-    let position = remaining.lastIndexOf("\n", TELEGRAM_LIMIT);
+    let cut = remaining.lastIndexOf("\n", TELEGRAM_LIMIT);
 
-    if (position < TELEGRAM_LIMIT / 2) {
-      position = remaining.lastIndexOf(" ", TELEGRAM_LIMIT);
+    if (cut < TELEGRAM_LIMIT / 2) {
+      cut = remaining.lastIndexOf(" ", TELEGRAM_LIMIT);
     }
 
-    if (position < TELEGRAM_LIMIT / 2) {
-      position = TELEGRAM_LIMIT;
-    }
+    if (cut < TELEGRAM_LIMIT / 2) cut = TELEGRAM_LIMIT;
 
-    chunks.push(remaining.slice(0, position));
-    remaining = remaining.slice(position).trim();
+    await telegram("sendMessage", {
+      chat_id: chatId,
+      text: remaining.slice(0, cut)
+    }, token);
+
+    remaining = remaining.slice(cut).trim();
   }
 
-  if (remaining) chunks.push(remaining);
-
-  return chunks.length ? chunks : ["..."];
+  if (remaining) {
+    await telegram("sendMessage", {
+      chat_id: chatId,
+      text: remaining
+    }, token);
+  }
 }
 
 async function typing(chatId, token) {
@@ -141,7 +125,7 @@ async function typing(chatId, token) {
   } catch {}
 }
 
-// ---------------- COMMANDS ----------------
+// ---------- COMMANDS ----------
 
 function getCommand(text) {
   return (text.trim().split(/\s+/)[0] || "")
@@ -153,7 +137,6 @@ async function handleCommand(message, env) {
   const chatId = message.chat.id;
   const text = message.text.trim();
   const command = getCommand(text);
-
   const argument = text.includes(" ")
     ? text.slice(text.indexOf(" ") + 1).trim()
     : "";
@@ -167,7 +150,7 @@ async function handleCommand(message, env) {
   if (command === "/start") {
     await sendMessage(
       chatId,
-      "Ну привет! 😄\n\nЯ здесь. Можем болтать, шутить, спорить, обсуждать жизнь и вообще всё, что интересно.\n\nПостепенно буду учитывать наши разговоры и твои предпочтения.\n\nНапиши /help, если захочешь посмотреть команды.",
+      "Ну привет! 😄\n\nЯ на связи. Можем болтать, шутить, спорить и обсуждать всё, что интересно.\n\nНапиши /help, чтобы посмотреть команды.",
       token
     );
     return true;
@@ -190,31 +173,28 @@ async function handleCommand(message, env) {
   }
 
   if (command === "/reset") {
-    await kvDelete(historyKey);
+    await kvDelete(env, historyKey);
     await sendMessage(chatId, "Историю очистил. Начинаем заново. 🧹", token);
     return true;
   }
 
   if (command === "/remember") {
     if (!argument) {
-      await sendMessage(chatId, "Напиши, что запомнить: /remember твой текст", token);
+      await sendMessage(chatId, "Напиши: /remember и затем то, что нужно запомнить.", token);
       return true;
     }
 
-    const old = await kvGet(profileKey);
+    const old = await kvGet(env, profileKey);
     const profile = typeof old === "string" ? old : "";
 
-    await kvPut(
-      profileKey,
-      (profile + "\n- " + argument).slice(-4000)
-    );
+    await kvPut(env, profileKey, (profile + "\n- " + argument).slice(-4000));
 
     await sendMessage(chatId, "Запомнил. 🧠", token);
     return true;
   }
 
   if (command === "/memory") {
-    const profile = await kvGet(profileKey);
+    const profile = await kvGet(env, profileKey);
 
     await sendMessage(
       chatId,
@@ -225,20 +205,20 @@ async function handleCommand(message, env) {
   }
 
   if (command === "/resetmemory") {
-    await kvDelete(profileKey);
+    await kvDelete(env, profileKey);
     await sendMessage(chatId, "Долговременную память очистил.", token);
     return true;
   }
 
   if (command === "/resetstyle") {
-    await kvDelete(styleKey);
+    await kvDelete(env, styleKey);
     await sendMessage(chatId, "Вернул стандартный стиль.", token);
     return true;
   }
 
   if (command === "/style") {
     if (!argument) {
-      const style = await kvGet(styleKey);
+      const style = await kvGet(env, styleKey);
 
       await sendMessage(
         chatId,
@@ -250,11 +230,11 @@ async function handleCommand(message, env) {
     }
 
     if (argument.length > 300) {
-      await sendMessage(chatId, "Описание стиля должно быть не длиннее 300 символов.", token);
+      await sendMessage(chatId, "Описание стиля слишком длинное. Максимум 300 символов.", token);
       return true;
     }
 
-    await kvPut(styleKey, argument);
+    await kvPut(env, styleKey, argument);
     await sendMessage(chatId, "Новый стиль установлен. 😎", token);
     return true;
   }
@@ -262,7 +242,7 @@ async function handleCommand(message, env) {
   return false;
 }
 
-// ---------------- GROQ ----------------
+// ---------- AI ----------
 
 async function askAI(messages, apiKey) {
   const controller = new AbortController();
@@ -277,10 +257,8 @@ async function askAI(messages, apiKey) {
       },
       body: JSON.stringify({
         model: GROQ_MODEL,
-        messages: messages,
-        temperature: 0.9,
-        max_completion_tokens: 1500,
-        top_p: 0.95
+        messages,
+        max_completion_tokens: 1500
       }),
       signal: controller.signal
     });
@@ -292,27 +270,20 @@ async function askAI(messages, apiKey) {
     try {
       data = JSON.parse(raw);
     } catch {
-      throw new Error(
-        `Groq вернул некорректный ответ. HTTP ${response.status}: ${raw.slice(0, 500)}`
-      );
+      throw new Error(`Некорректный ответ Groq: HTTP ${response.status}`);
     }
 
     if (!response.ok) {
-      const error = data?.error?.message || raw.slice(0, 500);
-
       throw new Error(
-        `Groq HTTP ${response.status}: ${error}`
+        `Groq HTTP ${response.status}: ${data?.error?.message || "Неизвестная ошибка"}`
       );
     }
 
-    const choice = data?.choices?.[0];
-    const answer = choice?.message?.content;
+    const answer = data?.choices?.[0]?.message?.content;
 
     if (typeof answer !== "string" || !answer.trim()) {
-      const reason = choice?.finish_reason || "неизвестно";
-
       throw new Error(
-        `Модель не вернула текст. Причина завершения: ${reason}`
+        `Groq вернул пустой ответ. Причина: ${data?.choices?.[0]?.finish_reason || "неизвестна"}`
       );
     }
 
@@ -323,7 +294,7 @@ async function askAI(messages, apiKey) {
   }
 }
 
-// ---------------- PROMPT ----------------
+// ---------- PROMPT ----------
 
 function buildPrompt(profile, style) {
   let prompt = PERSONALITY;
@@ -334,13 +305,13 @@ function buildPrompt(profile, style) {
   if (profile) {
     prompt += "\n\nСОХРАНЁННАЯ ИНФОРМАЦИЯ О ПОЛЬЗОВАТЕЛЕ:\n";
     prompt += profile;
-    prompt += "\nУчитывай её естественно, когда это уместно.";
+    prompt += "\nУчитывай эти сведения естественно, когда они уместны.";
   }
 
   return prompt;
 }
 
-// ---------------- MESSAGE HANDLER ----------------
+// ---------- MESSAGE HANDLER ----------
 
 async function handleTextMessage(message, env) {
   const chatId = message.chat.id;
@@ -351,7 +322,7 @@ async function handleTextMessage(message, env) {
   if (text.length > MESSAGE_LIMIT) {
     await sendMessage(
       chatId,
-      "Сообщение слишком длинное. Давай разделим его на части 🙂",
+      "Сообщение слишком длинное. Раздели его на несколько частей 🙂",
       env.TELEGRAM_BOT_TOKEN
     );
     return;
@@ -359,16 +330,15 @@ async function handleTextMessage(message, env) {
 
   if (await handleCommand(message, env)) return;
 
-  const historyKey = `chat:${chatId}`;
-  const profileKey = `profile:${chatId}`;
-  const styleKey = `style:${chatId}`;
-
   await typing(chatId, env.TELEGRAM_BOT_TOKEN);
 
+  const historyKey = `chat:${chatId}`;
+
+  // Память загружается через env.BOT_MEMORY.
   const [historyData, profileData, styleData] = await Promise.all([
-    kvGet(historyKey),
-    kvGet(profileKey),
-    kvGet(styleKey)
+    kvGet(env, historyKey),
+    kvGet(env, `profile:${chatId}`),
+    kvGet(env, `style:${chatId}`)
   ]);
 
   const history = Array.isArray(historyData)
@@ -394,41 +364,20 @@ async function handleTextMessage(message, env) {
     }
   ];
 
-  try {
-    const answer = await askAI(messages, env.GROQ_API_KEY);
+  const answer = await askAI(messages, env.GROQ_API_KEY);
 
-    const updatedHistory = [
-      ...history,
-      { role: "user", content: text },
-      { role: "assistant", content: answer }
-    ].slice(-HISTORY_LIMIT);
+  const updatedHistory = [
+    ...history,
+    { role: "user", content: text },
+    { role: "assistant", content: answer }
+  ].slice(-HISTORY_LIMIT);
 
-    await kvPut(historyKey, updatedHistory);
+  await kvPut(env, historyKey, updatedHistory);
 
-    await sendMessage(
-      chatId,
-      answer,
-      env.TELEGRAM_BOT_TOKEN
-    );
-
-  } catch (error) {
-    const reason = String(
-      error?.message || error || "Неизвестная ошибка"
-    ).slice(0, 800);
-
-    try {
-      await sendMessage(
-        chatId,
-        "Не получилось получить ответ от AI.\n\nПричина: " + reason,
-        env.TELEGRAM_BOT_TOKEN
-      );
-    } catch (telegramError) {
-      console.error("Telegram send error:", telegramError.message);
-    }
-  }
+  await sendMessage(chatId, answer, env.TELEGRAM_BOT_TOKEN);
 }
 
-// ---------------- WORKER ----------------
+// ---------- WORKER ----------
 
 export default {
   async fetch(request, env) {
@@ -437,42 +386,45 @@ export default {
     }
 
     if (request.method !== "POST") {
-      return new Response("Method Not Allowed", {
-        status: 405
-      });
+      return new Response("Method Not Allowed", { status: 405 });
     }
 
-    if (
-      !env.TELEGRAM_BOT_TOKEN ||
-      !env.GROQ_API_KEY ||
-      !env.BOT_MEMORY
-    ) {
-      return new Response("Worker configuration is incomplete.", {
-        status: 500
-      });
+    if (!env.TELEGRAM_BOT_TOKEN || !env.GROQ_API_KEY || !env.BOT_MEMORY) {
+      return new Response("Worker configuration is incomplete.", { status: 500 });
+    }
+
+    let update;
+
+    try {
+      update = await request.json();
+    } catch {
+      return new Response("Invalid JSON", { status: 400 });
+    }
+
+    const message = update.message || update.edited_message;
+
+    if (!message?.chat?.id || !message?.text) {
+      return new Response("OK");
     }
 
     try {
-      const update = await request.json();
+      await handleTextMessage(message, env);
+    } catch (error) {
+      const reason = String(error?.message || error).slice(0, 900);
 
-      const message =
-        update.message ||
-        update.edited_message;
-
-      if (message?.chat?.id && message?.text) {
-        await handleTextMessage(message, env);
+      try {
+        await sendMessage(
+          message.chat.id,
+          "У меня возникла техническая ошибка.\n\nПричина: " + reason,
+          env.TELEGRAM_BOT_TOKEN
+        );
+      } catch (telegramError) {
+        console.error("Не удалось отправить ошибку:", telegramError.message);
       }
 
-      return new Response("OK", {
-        status: 200
-      });
-
-    } catch (error) {
-      console.error("Worker error:", error.message);
-
-      return new Response("OK", {
-        status: 200
-      });
+      console.error("Message processing error:", reason);
     }
+
+    return new Response("OK");
   }
 };
