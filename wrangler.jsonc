@@ -1,5 +1,12 @@
+
 {
   "name": "tiny-surf-dfb8",
   "main": "worker.js",
-  "compatibility_date": "2026-12-06"
+  "compatibility_date": "2026-12-06",
+  "kv_namespaces": [
+    {
+      "binding": "BOT_MEMORY",
+      "id": "8b4b5e2386024622b16aee3fe31e0092"
+    }
+  ]
 }
