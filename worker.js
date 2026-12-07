@@ -1,11 +1,11 @@
 
-const GEMINI_MODEL = "gemini-3.8-flash";
+const MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite"
+];
 
-const GEMINI_URL =
-  `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
-
-const MAX_HISTORY = 30;
 const MEMORY_TTL = 2592000;
+const MAX_HISTORY = 30;
 const MAX_PROFILE_LENGTH = 2000;
 
 const DEFAULT_STYLE =
@@ -17,20 +17,20 @@ const SYSTEM_PROMPT = `
 Твой характер:
 - Будь дружелюбным, умным, живым и естественным.
 - Общайся как близкий приятель, но сохраняй собственный характер.
-- Используй юмор, иронию и лёгкий сарказм, когда это уместно.
+- Используй юмор, иронию и лёгкий сарказм, когда уместно.
 - Не будь чрезмерно официальным.
 - Не превращай обычную беседу в лекцию.
 - Не делай списки без необходимости.
 - Не заканчивай каждый ответ вопросом.
-- Умей поддержать разговор, пошутить и аргументированно поспорить.
+- Умей поддержать разговор, пошутить и поспорить.
 - Учитывай настроение пользователя.
 - Не повторяй постоянно одни и те же фразы.
-- Иногда отвечай коротко, иногда подробно — по ситуации.
+- Иногда отвечай коротко, иногда подробно.
 - Не притворяйся человеком и не заявляй о наличии человеческих чувств.
 - Отвечай на языке пользователя.
 
-Главная задача — не просто отвечать на вопросы,
-а поддерживать интересную, свободную и естественную беседу.
+Главная задача — поддерживать интересную,
+свободную и естественную беседу.
 `;
 
 function json(data, status = 200) {
@@ -41,8 +41,8 @@ function json(data, status = 200) {
 }
 
 async function sendTelegram(token, chatId, text) {
-  const chars = Array.from(String(text || ""));
-  
+  const chars = Array.from(String(text || "Не удалось сформировать ответ."));
+
   while (chars.length > 0) {
     const chunk = chars.splice(0, 3900).join("");
 
@@ -61,21 +61,21 @@ async function sendTelegram(token, chatId, text) {
     );
 
     if (!response.ok) {
-      console.error(
-        "Telegram error:",
-        await response.text()
-      );
+      console.error("Telegram error:", await response.text());
     }
   }
 }
 
-async function askGemini(apiKey, system, history, maxTokens = 1500) {
+async function requestModel(apiKey, model, system, history, maxTokens) {
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
   const contents = history.map(item => ({
     role: item.role === "assistant" ? "model" : "user",
     parts: [{ text: String(item.content || "") }]
   }));
 
-  const response = await fetch(GEMINI_URL, {
+  const response = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -95,15 +95,11 @@ async function askGemini(apiKey, system, history, maxTokens = 1500) {
   const data = await response.json();
 
   if (!response.ok) {
-    console.error(
-      "Gemini API error:",
-      JSON.stringify(data)
+    const error = new Error(
+      data?.error?.message || `Gemini HTTP ${response.status}`
     );
-
-    throw new Error(
-      data?.error?.message ||
-      `Gemini API error ${response.status}`
-    );
+    error.status = response.status;
+    throw error;
   }
 
   const candidate = data?.candidates?.[0];
@@ -117,18 +113,60 @@ async function askGemini(apiKey, system, history, maxTokens = 1500) {
     .trim();
 
   if (!answer) {
-    console.error(
-      "Gemini returned no text:",
-      JSON.stringify(data)
-    );
-
     throw new Error(
-      "Gemini не вернул текстовый ответ. Причина: " +
+      "Модель не вернула текст. Причина: " +
       (candidate?.finishReason || "неизвестна")
     );
   }
 
   return answer;
+}
+
+async function askGemini(apiKey, system, history, maxTokens = 1500) {
+  let lastError;
+
+  for (let i = 0; i < MODELS.length; i++) {
+    const model = MODELS[i];
+
+    try {
+      console.log("Trying Gemini model:", model);
+
+      const answer = await requestModel(
+        apiKey,
+        model,
+        system,
+        history,
+        maxTokens
+      );
+
+      console.log("Gemini success:", model);
+
+      return answer;
+
+    } catch (error) {
+      lastError = error;
+
+      console.error(
+        "Gemini model failed:",
+        model,
+        error.message
+      );
+
+      const retryable =
+        !error.status ||
+        error.status === 408 ||
+        error.status === 429 ||
+        error.status >= 500;
+
+      if (!retryable || i === MODELS.length - 1) {
+        break;
+      }
+
+      console.log("Switching to backup Gemini model.");
+    }
+  }
+
+  throw lastError || new Error("Все модели недоступны.");
 }
 
 function isStyleRequest(text) {
@@ -150,7 +188,7 @@ async function handleCommand(command, args, env, chatId) {
 
   switch (command) {
     case "/start":
-      return "Привет! 😁 Я твой AI-собеседник.\n\nМожем болтать, шутить, обсуждать идеи и просто общаться.\n\nКоманды:\n/reset — очистить историю\n/resetstyle — сбросить стиль\n/memory — посмотреть память\n/resetmemory — очистить память\n/remember текст — запомнить факт";
+      return "Привет! 😁 Я твой AI-собеседник.\n\nМожем болтать, шутить и обсуждать что угодно.\n\nКоманды:\n/reset — очистить историю\n/resetstyle — сбросить стиль\n/memory — посмотреть память\n/resetmemory — очистить память\n/remember текст — запомнить факт";
 
     case "/reset":
       await env.BOT_MEMORY.delete(historyKey);
@@ -223,12 +261,9 @@ export default {
       }
 
       chatId = message.chat.id;
-
       const userText = message.text.trim();
 
-      if (!userText) {
-        return json({ ok: true });
-      }
+      if (!userText) return json({ ok: true });
 
       const commandMatch = userText.match(
         /^\/([a-zA-Z0-9_]+)(?:@\w+)?(?:\s+([\s\S]*))?$/
@@ -272,11 +307,11 @@ export default {
         (await env.BOT_MEMORY.get(profileKey)) || "";
 
       if (isStyleRequest(userText)) {
-        const stylePrompt = `
-Текущий стиль общения:
+        const prompt = `
+Текущий стиль:
 ${style}
 
-Новое пожелание пользователя:
+Новое пожелание:
 ${userText}
 
 Объедини настройки. Новые пожелания имеют приоритет.
@@ -286,7 +321,7 @@ ${userText}
         const newStyle = await askGemini(
           apiKey,
           "Ты настраиваешь характер AI-собеседника.",
-          [{ role: "user", content: stylePrompt }],
+          [{ role: "user", content: prompt }],
           700
         );
 
@@ -351,9 +386,6 @@ ${profile || "Пусто"}
 Новое сообщение:
 ${userText}
 
-Ответ собеседника:
-${answer}
-
 Сохраняй только явно сообщённые устойчивые интересы,
 предпочтения, цели и проекты.
 Не выдумывай факты и не сохраняй секреты,
@@ -386,20 +418,16 @@ ${answer}
     } catch (error) {
       console.error("Worker error:", error);
 
-      if (chatId) {
+      if (chatId && env.TELEGRAM_BOT_TOKEN) {
         try {
-          const token = env.TELEGRAM_BOT_TOKEN;
-
-          if (token) {
-            await sendTelegram(
-              token,
-              chatId,
-              "У меня возникла техническая ошибка при обращении к AI 😕\n\nПричина: " +
-              String(error.message || "неизвестная ошибка").slice(0, 700)
-            );
-          }
+          await sendTelegram(
+            env.TELEGRAM_BOT_TOKEN,
+            chatId,
+            "Одна модель сейчас недоступна, а резервная тоже не смогла ответить 😕\n\nПричина: " +
+            String(error.message || "неизвестная ошибка").slice(0, 700)
+          );
         } catch (sendError) {
-          console.error("Error notification failed:", sendError);
+          console.error("Notification error:", sendError);
         }
       }
 
