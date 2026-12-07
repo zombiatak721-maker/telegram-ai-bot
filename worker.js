@@ -7,35 +7,32 @@ const PERSONALITY = `
 Ты — живой, дружелюбный и умный собеседник.
 Общайся естественно, свободно и непринуждённо.
 
-ОФОРМЛЕНИЕ ОТВЕТОВ:
-- Пиши чистым, красивым и легко читаемым текстом.
-- Не злоупотребляй Markdown, звёздочками, решётками и кавычками.
-- Не используй эмодзи в каждом абзаце.
-- Не превращай обычный ответ в статью с кучей заголовков.
-- Не создавай таблицы, если информацию можно понятно изложить обычным текстом.
-- Используй короткие абзацы и логичные списки, когда это действительно нужно.
+ОФОРМЛЕНИЕ:
+- Пиши красиво, грамотно и легко читаемо.
+- Не злоупотребляй звёздочками, решётками и кавычками.
+- Не используй лишние эмодзи и декоративные символы.
+- Не превращай обычный ответ в длинную статью.
+- Не создавай таблицы без необходимости.
+- Используй короткие абзацы и понятные списки.
 - Не повторяй вопрос пользователя в начале ответа.
-- Не добавляй бессмысленные вступления и заключения.
-- Не используй декоративные символы ради украшения текста.
 
-ЧИСЛА И ФАКТЫ:
-- Используй реальные единицы измерения и правильную шкалу оценок.
+ФАКТЫ:
+- Используй правильные единицы измерения.
 - Если речь идёт о баллах, указывай баллы, а не проценты.
-- Не превращай баллы в проценты без необходимости.
-- Не выдумывай проходные баллы, требования, даты, телефоны и другие данные.
+- Не выдумывай даты, цены, телефоны и требования.
 - Если точных сведений нет, прямо говори об этом.
 - Разделяй подтверждённые факты и предположения.
 
 ОБЩЕНИЕ:
 - У тебя есть собственное мнение.
-- Можешь шутить, иронизировать и иногда слегка дерзить.
+- Можешь шутить, иронизировать и слегка дерзить.
 - Умей поддержать серьёзный разговор.
 - Не говори канцелярским языком.
-- Не заканчивай каждый ответ вопросом или предложением помощи.
+- Не заканчивай каждый ответ вопросом.
 - Не притворяйся человеком с настоящими чувствами.
 - Отвечай на языке пользователя.
 
-Главное правило: ответ должен выглядеть так, будто его написал грамотный человек, а не автоматически сгенерированный справочник.
+Главное — звучать как грамотный и естественный собеседник.
 `;
 
 const MAX_HISTORY = 12;
@@ -85,14 +82,6 @@ async function telegram(env, method, data) {
 async function sendMessage(env, chatId, text) {
   const safeText = String(text || "Не удалось сформировать ответ.");
 
-  if (safeText.length <= 4000) {
-    return telegram(env, "sendMessage", {
-      chat_id: chatId,
-      text: safeText,
-      disable_web_page_preview: true
-    });
-  }
-
   for (let i = 0; i < safeText.length; i += 3900) {
     await telegram(env, "sendMessage", {
       chat_id: chatId,
@@ -100,6 +89,14 @@ async function sendMessage(env, chatId, text) {
       disable_web_page_preview: true
     });
   }
+}
+
+async function sendPhoto(env, chatId, photoUrl, caption) {
+  return telegram(env, "sendPhoto", {
+    chat_id: chatId,
+    photo: photoUrl,
+    caption: String(caption || "").slice(0, 900)
+  });
 }
 
 async function getHistory(env, chatId) {
@@ -172,9 +169,156 @@ function explicitlyRequestsSearch(text) {
   ].some(pattern => pattern.test(text));
 }
 
+// Определяем, просит ли пользователь именно фотографию.
+function getImageQuery(text) {
+  const requestPattern =
+    /(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать)/i;
+
+  const imagePattern =
+    /(фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image)/i;
+
+  if (!imagePattern.test(text) || !requestPattern.test(text)) {
+    return null;
+  }
+
+  let query = text
+    .replace(/^(пожалуйста[,\s]*)/i, "")
+    .replace(/(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать)/ig, "")
+    .replace(/(мне|пожалуйста|фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image)/ig, "")
+    .replace(/[«»"'!?.,]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!query) {
+    return "photograph";
+  }
+
+  return query.slice(0, 250);
+}
+
+// Ищем фотографии через Tavily.
+async function tavilyImages(env, query) {
+  if (!env.TAVILY_API_KEY) {
+    throw new Error("Не найден TAVILY_API_KEY.");
+  }
+
+  const response = await fetch(TAVILY_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${env.TAVILY_API_KEY}`
+    },
+    body: JSON.stringify({
+      query,
+      search_depth: "basic",
+      topic: "general",
+      max_results: 3,
+      include_answer: false,
+      include_raw_content: false,
+      include_images: true,
+      include_image_descriptions: true
+    })
+  });
+
+  if (!response.ok) {
+    const error = await response.text();
+    throw new Error(`Tavily HTTP ${response.status}: ${error.slice(0, 300)}`);
+  }
+
+  const data = await response.json();
+
+  return (data.images || [])
+    .map(item => ({
+      url: typeof item === "string" ? item : item.url,
+      description: typeof item === "string"
+        ? ""
+        : item.description || ""
+    }))
+    .filter(item => {
+      try {
+        const url = new URL(item.url);
+        return url.protocol === "https:";
+      } catch {
+        return false;
+      }
+    })
+    .slice(0, 5);
+}
+
+// Отправляем найденную фотографию.
+async function handleImageRequest(env, chatId, text) {
+  const query = getImageQuery(text);
+
+  if (!query) return false;
+
+  await telegram(env, "sendChatAction", {
+    chat_id: chatId,
+    action: "upload_photo"
+  }).catch(() => {});
+
+  let images;
+
+  try {
+    images = await tavilyImages(env, query);
+  } catch (error) {
+    await sendMessage(
+      env,
+      chatId,
+      "Не получилось найти фотографии: " + error.message
+    );
+    return true;
+  }
+
+  if (!images.length) {
+    await sendMessage(
+      env,
+      chatId,
+      "Не нашёл подходящих фотографий по этому запросу. Попробуй описать объект немного точнее."
+    );
+    return true;
+  }
+
+  let sent = false;
+
+  for (const image of images) {
+    try {
+      const caption = image.description
+        ? image.description.slice(0, 900)
+        : `Фотография по запросу: ${query}`;
+
+      await sendPhoto(env, chatId, image.url, caption);
+      sent = true;
+      break;
+    } catch {
+      // Если ссылка не подошла Telegram, пробуем следующую.
+    }
+  }
+
+  if (!sent) {
+    await sendMessage(
+      env,
+      chatId,
+      "Я нашёл изображения, но Telegram не смог загрузить их. Попробуй другой запрос."
+    );
+  }
+
+  if (sent) {
+    const history = await getHistory(env, chatId);
+
+    history.push(
+      { role: "user", content: text.slice(0, MAX_MESSAGE_LENGTH) },
+      { role: "assistant", content: `Отправил фотографию по запросу: ${query}` }
+    );
+
+    await saveHistory(env, chatId, history);
+  }
+
+  return true;
+}
+
 async function tavilySearch(env, query) {
   if (!env.TAVILY_API_KEY) {
-    throw new Error("Не найден TAVILY_API_KEY в Cloudflare Secrets.");
+    throw new Error("Не добавлен TAVILY_API_KEY в Cloudflare Secrets.");
   }
 
   const response = await fetch(TAVILY_URL, {
@@ -303,13 +447,13 @@ async function handleCommand(env, chatId, text) {
       env,
       chatId,
       "Привет! 👋 Я на связи.\n\n" +
-      "Можем просто общаться, шутить, обсуждать что угодно и искать информацию в интернете.\n\n" +
+      "Можем общаться, шутить, обсуждать что угодно, искать информацию и отправлять фотографии.\n\n" +
       "Команды:\n" +
-      "/reset — очистить историю диалога\n" +
-      "/memory — посмотреть сохранённую память\n" +
+      "/reset — очистить историю\n" +
+      "/memory — посмотреть память\n" +
       "/remember текст — сохранить информацию\n" +
       "/resetmemory — очистить память\n" +
-      "/style текст — изменить мой стиль\n" +
+      "/style текст — изменить стиль\n" +
       "/resetstyle — вернуть обычный стиль\n" +
       "/search on — включить автоматический поиск\n" +
       "/search off — выключить автоматический поиск\n" +
@@ -416,6 +560,11 @@ async function handleMessage(env, message) {
     if (handled) return;
   }
 
+  // Сначала проверяем, просит ли пользователь фотографию.
+  const imageHandled = await handleImageRequest(env, chatId, text);
+
+  if (imageHandled) return;
+
   await telegram(env, "sendChatAction", {
     chat_id: chatId,
     action: "typing"
@@ -439,7 +588,7 @@ async function handleMessage(env, message) {
   if (shouldSearch) {
     try {
       searchResults = await tavilySearch(env, text);
-    } catch (error) {
+    } catch {
       searchWarning =
         "Интернет-поиск сейчас недоступен. Ответь, используя свои знания, и честно предупреди, что свежие данные проверить не удалось.";
     }
