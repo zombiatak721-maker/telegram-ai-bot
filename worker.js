@@ -3,6 +3,9 @@ const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 const GROQ_MODEL = "openai/gpt-oss-20b";
 const TAVILY_URL = "https://api.tavily.com/search";
 
+const OPENVERSE_URL = "https://api.openverse.org/v1/images/";
+const WIKIMEDIA_URL = "https://commons.wikimedia.org/w/api.php";
+
 const PERSONALITY = `
 Ты — живой, дружелюбный и умный собеседник.
 Общайся естественно, свободно и непринуждённо.
@@ -95,7 +98,7 @@ async function sendPhoto(env, chatId, photoUrl, caption) {
   return telegram(env, "sendPhoto", {
     chat_id: chatId,
     photo: photoUrl,
-    caption: String(caption || "").slice(0, 900)
+    caption: String(caption || "").slice(0, 1000)
   });
 }
 
@@ -169,83 +172,165 @@ function explicitlyRequestsSearch(text) {
   ].some(pattern => pattern.test(text));
 }
 
-// Определяем, просит ли пользователь именно фотографию.
+// Определяем запросы фотографий, карт, схем и скриншотов.
 function getImageQuery(text) {
   const requestPattern =
-    /(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать)/i;
+    /(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать|send me|show me|find me)/i;
 
   const imagePattern =
-    /(фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image)/i;
+    /(фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карт[ауы]|карты|map|maps|скриншот|скрин|screenshot|схем[ауые])/i;
 
-  if (!imagePattern.test(text) || !requestPattern.test(text)) {
+  if (!requestPattern.test(text) || !imagePattern.test(text)) {
     return null;
   }
 
   let query = text
     .replace(/^(пожалуйста[,\s]*)/i, "")
-    .replace(/(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать)/ig, "")
-    .replace(/(мне|пожалуйста|фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image)/ig, "")
+    .replace(
+      /(скинь|пришли|отправь|покажи|дай|найди|подбери|хочу увидеть|можешь прислать|можешь скинуть|можешь показать|send me|show me|find me)/ig,
+      ""
+    )
+    .replace(
+      /(мне|пожалуйста|фото|фотографию|фотку|картинку|изображение|снимок|picture|photo|image|карт[ауы]|карты|map|maps|скриншот|скрин|screenshot|схем[ауые])/ig,
+      ""
+    )
     .replace(/[«»"'!?.,]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!query) {
-    return "photograph";
-  }
+  if (!query) return "photograph";
 
   return query.slice(0, 250);
 }
 
-// Ищем фотографии через Tavily.
-async function tavilyImages(env, query) {
-  if (!env.TAVILY_API_KEY) {
-    throw new Error("Не найден TAVILY_API_KEY.");
+function validImageUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:";
+  } catch {
+    return false;
   }
+}
 
-  const response = await fetch(TAVILY_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${env.TAVILY_API_KEY}`
-    },
-    body: JSON.stringify({
-      query,
-      search_depth: "basic",
-      topic: "general",
-      max_results: 3,
-      include_answer: false,
-      include_raw_content: false,
-      include_images: true,
-      include_image_descriptions: true
-    })
+// Поиск изображений через Openverse.
+async function openverseImages(query) {
+  const params = new URLSearchParams({
+    q: query,
+    page_size: "10",
+    mature: "false"
   });
 
+  const response = await fetch(
+    `${OPENVERSE_URL}?${params.toString()}`,
+    {
+      headers: {
+        "Accept": "application/json"
+      }
+    }
+  );
+
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Tavily HTTP ${response.status}: ${error.slice(0, 300)}`);
+    throw new Error(`Openverse HTTP ${response.status}`);
   }
 
   const data = await response.json();
 
-  return (data.images || [])
-    .map(item => ({
-      url: typeof item === "string" ? item : item.url,
-      description: typeof item === "string"
-        ? ""
-        : item.description || ""
-    }))
-    .filter(item => {
-      try {
-        const url = new URL(item.url);
-        return url.protocol === "https:";
-      } catch {
-        return false;
-      }
-    })
-    .slice(0, 5);
+  return (data.results || []).map(item => ({
+    url: item.thumbnail || item.url,
+    title: item.title || "Изображение",
+    description: item.creator
+      ? `Автор: ${item.creator}`
+      : "",
+    source: "Openverse",
+    pageUrl: item.foreign_landing_url || item.detail_url || "",
+    license: item.license || ""
+  })).filter(item => validImageUrl(item.url));
 }
 
-// Отправляем найденную фотографию.
+// Поиск изображений через Wikimedia Commons.
+async function wikimediaImages(query) {
+  const params = new URLSearchParams({
+    action: "query",
+    format: "json",
+    formatversion: "2",
+    generator: "search",
+    gsrsearch: query,
+    gsrnamespace: "6",
+    gsrlimit: "10",
+    prop: "imageinfo",
+    iiprop: "url|extmetadata",
+    iiurlwidth: "1280"
+  });
+
+  const response = await fetch(
+    `${WIKIMEDIA_URL}?${params.toString()}`,
+    {
+      headers: {
+        "Accept": "application/json",
+        "User-Agent": "TelegramAIBot/1.0"
+      }
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Wikimedia HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  const pages = data.query?.pages || [];
+
+  return pages.map(page => {
+    const info = page.imageinfo?.[0];
+
+    if (!info) return null;
+
+    const metadata = info.extmetadata || {};
+
+    return {
+      url: info.thumburl || info.url,
+      title: String(page.title || "Изображение")
+        .replace(/^File:/, ""),
+      description: "",
+      source: "Wikimedia Commons",
+      pageUrl: info.descriptionurl || "",
+      license: metadata.LicenseShortName?.value || ""
+    };
+  }).filter(item => item && validImageUrl(item.url));
+}
+
+// Объединяем результаты двух поисковиков.
+async function searchImages(query) {
+  const results = await Promise.allSettled([
+    openverseImages(query),
+    wikimediaImages(query)
+  ]);
+
+  const images = [];
+
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      images.push(...result.value);
+    }
+  }
+
+  const unique = [];
+  const seen = new Set();
+
+  for (const image of images) {
+    if (!image.url || seen.has(image.url)) continue;
+
+    seen.add(image.url);
+    unique.push(image);
+  }
+
+  return {
+    images: unique.slice(0, 10),
+    openverseFailed: results[0].status === "rejected",
+    wikimediaFailed: results[1].status === "rejected"
+  };
+}
+
+// Отправляем найденные изображения в Telegram.
 async function handleImageRequest(env, chatId, text) {
   const query = getImageQuery(text);
 
@@ -256,58 +341,96 @@ async function handleImageRequest(env, chatId, text) {
     action: "upload_photo"
   }).catch(() => {});
 
-  let images;
+  let searchResult;
 
   try {
-    images = await tavilyImages(env, query);
-  } catch (error) {
+    searchResult = await searchImages(query);
+  } catch {
     await sendMessage(
       env,
       chatId,
-      "Не получилось найти фотографии: " + error.message
+      "Не удалось выполнить поиск изображений. Попробуй немного позже."
     );
     return true;
   }
+
+  const images = searchResult.images;
 
   if (!images.length) {
-    await sendMessage(
-      env,
-      chatId,
-      "Не нашёл подходящих фотографий по этому запросу. Попробуй описать объект немного точнее."
-    );
+    if (searchResult.openverseFailed && searchResult.wikimediaFailed) {
+      await sendMessage(
+        env,
+        chatId,
+        "Оба источника изображений временно не отвечают. Попробуй немного позже."
+      );
+    } else {
+      await sendMessage(
+        env,
+        chatId,
+        "Не нашёл подходящих изображений по запросу: " + query
+      );
+    }
+
     return true;
   }
 
-  let sent = false;
+  let sent = 0;
+  const failedLinks = [];
 
   for (const image of images) {
-    try {
-      const caption = image.description
-        ? image.description.slice(0, 900)
-        : `Фотография по запросу: ${query}`;
+    if (sent >= 5) break;
 
+    let caption = image.title || `Изображение: ${query}`;
+
+    if (image.description) {
+      caption += `\n${image.description}`;
+    }
+
+    caption += `\nИсточник: ${image.source}`;
+
+    if (image.license) {
+      caption += `\nЛицензия: ${image.license}`;
+    }
+
+    if (image.pageUrl) {
+      caption += `\nОригинал: ${image.pageUrl}`;
+    }
+
+    try {
       await sendPhoto(env, chatId, image.url, caption);
-      sent = true;
-      break;
+      sent++;
     } catch {
-      // Если ссылка не подошла Telegram, пробуем следующую.
+      if (image.pageUrl) {
+        failedLinks.push(image.pageUrl);
+      }
     }
   }
 
-  if (!sent) {
+  if (sent === 0) {
+    let message =
+      "Я нашёл изображения, но Telegram не смог загрузить их напрямую.";
+
+    if (failedLinks.length) {
+      message += "\n\nСсылки на найденные материалы:\n" +
+        failedLinks.slice(0, 5).join("\n");
+    }
+
+    await sendMessage(env, chatId, message);
+  } else {
     await sendMessage(
       env,
       chatId,
-      "Я нашёл изображения, но Telegram не смог загрузить их. Попробуй другой запрос."
+      `Готово! Нашёл и отправил ${sent} изображений по запросу: ${query}`
     );
-  }
 
-  if (sent) {
     const history = await getHistory(env, chatId);
 
     history.push(
       { role: "user", content: text.slice(0, MAX_MESSAGE_LENGTH) },
-      { role: "assistant", content: `Отправил фотографию по запросу: ${query}` }
+      {
+        role: "assistant",
+        content: `Отправил ${sent} изображений по запросу: ${query}`
+      }
     );
 
     await saveHistory(env, chatId, history);
@@ -560,7 +683,7 @@ async function handleMessage(env, message) {
     if (handled) return;
   }
 
-  // Сначала проверяем, просит ли пользователь фотографию.
+  // Сначала проверяем запрос изображений.
   const imageHandled = await handleImageRequest(env, chatId, text);
 
   if (imageHandled) return;
