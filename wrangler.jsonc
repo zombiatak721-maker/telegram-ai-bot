@@ -1,6 +1,6 @@
 
 {
-  "name": "tiny-surf-dfb8",
+  "name": "telegram-ai-bot",
   "main": "worker.js",
   "compatibility_date": "2026-12-06",
   "kv_namespaces": [
