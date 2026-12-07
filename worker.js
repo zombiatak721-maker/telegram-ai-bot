@@ -36,61 +36,100 @@ export default {
 
       chatId = message.chat.id;
       const userText = message.text.trim();
-  const styleData = await stylePrompt.json();
-  const newStyle = styleData.choices?.[0]?.message?.content?.trim();
-      
+
+      const memoryKey = `chat:${chatId}`;
       const styleKey = `style:${chatId}`;
-      const savedStyle = await env.BOT_MEMORY.get(styleKey);
-      const userStyle = savedStyle || "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
-      const styleRequest =
-  /(?:общайся|разговаривай|говори|будь|отвечай)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText);
 
-if (styleRequest) {
-  const stylePrompt = await fetch(GROQ_URL, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${env.GROQ_API_KEY}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model: GROQ_MODEL,
-      messages: [
-        {
-          role: "system",
-          content: "Ты определяешь персональный стиль общения AI-собеседника. По просьбе пользователя сформулируй новую настройку стиля одним коротким предложением. Сохраняй все пожелания пользователя. Не добавляй ничего от себя."
-        },
-        {
-          role: "user",
-          content: userText
-        }
-      ],
-      max_completion_tokens: 150
-    })
-  });
-
-
+      // Команда запуска
       if (userText === "/start") {
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Привет! Я снова на связи 🤖\n\nТеперь я могу запоминать нашу переписку. Напиши мне любой вопрос!"
+          "Привет! 🤖 Я снова на связи!\n\nЯ умею запоминать нашу переписку и подстраивать стиль общения под тебя."
         );
         return new Response("OK");
       }
 
+      // Очистка истории переписки
       if (userText === "/reset") {
         await env.BOT_MEMORY.delete(memoryKey);
 
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Память нашей переписки очищена 🧹"
+          "История нашей переписки очищена 🧹 Настройки стиля остались."
         );
 
         return new Response("OK");
       }
 
-      // Загружаем предыдущую переписку
+      // Загружаем индивидуальный стиль
+      const savedStyle = await env.BOT_MEMORY.get(styleKey);
+
+      const userStyle =
+        savedStyle ||
+        "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
+
+      // Определяем просьбу изменить стиль
+      const styleRequest =
+        /(?:общайся|разговаривай|говори|будь|отвечай)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText);
+
+      if (styleRequest) {
+        const stylePrompt = await fetch(GROQ_URL, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.GROQ_API_KEY}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: GROQ_MODEL,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "Ты настраиваешь стиль общения AI-собеседника. " +
+                  "По просьбе пользователя сформулируй новую настройку стиля " +
+                  "одним коротким предложением. Сохрани все пожелания. " +
+                  "Верни только настройку, без пояснений."
+              },
+              {
+                role: "user",
+                content: userText
+              }
+            ],
+            max_completion_tokens: 150
+          })
+        });
+
+        const styleData = await stylePrompt.json().catch(() => ({}));
+
+        if (!stylePrompt.ok) {
+          throw new Error("Groq style request failed");
+        }
+
+        const newStyle =
+          styleData.choices?.[0]?.message?.content?.trim();
+
+        if (!newStyle) {
+          throw new Error("Could not create new conversation style");
+        }
+
+        await env.BOT_MEMORY.put(
+          styleKey,
+          newStyle,
+          { expirationTtl: 2592000 }
+        );
+
+        await sendTelegram(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          "Понял! Меняю стиль общения. 😎\n\nТеперь: " + newStyle
+        );
+
+        return new Response("OK");
+      }
+
+      // Загружаем историю переписки
       let history = [];
 
       const savedMemory = await env.BOT_MEMORY.get(memoryKey);
@@ -98,13 +137,16 @@ if (styleRequest) {
       if (savedMemory) {
         try {
           history = JSON.parse(savedMemory);
-          if (!Array.isArray(history)) history = [];
+
+          if (!Array.isArray(history)) {
+            history = [];
+          }
         } catch {
           history = [];
         }
       }
 
-      // Отправляем Groq историю и новое сообщение
+      // Запрос к Groq
       const groqResponse = await fetch(GROQ_URL, {
         method: "POST",
         headers: {
@@ -117,13 +159,13 @@ if (styleRequest) {
             {
               role: "system",
               content:
-  "Ты умный и естественный собеседник. " +
-  "Текущий стиль общения с пользователем: " + userStyle + " " +
-  "Строго учитывай этот стиль во всех ответах. " +
-  "Подстраивай длину и тон ответов под ситуацию. " +
-  "Поддерживай беседу, понимай юмор и не отвечай шаблонно. " +
-  "Учитывай предыдущую переписку и помни факты о пользователе. " +
-  "Отвечай на языке пользователя."
+                "Ты умный, естественный и дружелюбный собеседник. " +
+                "Текущий стиль общения с пользователем: " + userStyle + " " +
+                "Учитывай этот стиль во всех ответах. " +
+                "Подстраивай длину и тон ответов под ситуацию. " +
+                "Поддерживай беседу, понимай юмор и не отвечай шаблонно. " +
+                "Учитывай предыдущую переписку и помни факты о пользователе. " +
+                "Отвечай на языке пользователя."
             },
             ...history,
             {
@@ -139,11 +181,13 @@ if (styleRequest) {
 
       if (!groqResponse.ok) {
         console.error("Groq API error:", groqData);
+
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
           "Не удалось получить ответ от AI-сервиса. Попробуй ещё раз."
         );
+
         return new Response("OK");
       }
 
@@ -154,13 +198,12 @@ if (styleRequest) {
         throw new Error("Groq returned an empty answer");
       }
 
-      // Сохраняем вопрос и ответ в память
+      // Сохраняем вопрос и ответ
       history.push(
         { role: "user", content: userText },
         { role: "assistant", content: answer }
       );
 
-      // Храним последние 20 сообщений
       history = history.slice(-20);
 
       await env.BOT_MEMORY.put(
