@@ -50,7 +50,7 @@ export default {
         return new Response("OK");
       }
 
-      // Очистка истории переписки
+      // Очистка истории
       if (userText === "/reset") {
         await env.BOT_MEMORY.delete(memoryKey);
 
@@ -72,7 +72,8 @@ export default {
 
       // Определяем просьбу изменить стиль
       const styleRequest =
-        /(?:общайся|разговаривай|говори|будь|отвечай)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText);
+        /(?:общайся|разговаривай|говори|будь|отвечай|пиши)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText) ||
+        /(?:измени|поменяй|смени)\s+(?:мой\s+)?стиль/i.test(userText);
 
       if (styleRequest) {
         const stylePrompt = await fetch(GROQ_URL, {
@@ -97,23 +98,33 @@ export default {
                 content: userText
               }
             ],
-            max_completion_tokens: 150
+            max_completion_tokens: 1024
           })
         });
 
         const styleData = await stylePrompt.json().catch(() => ({}));
 
         if (!stylePrompt.ok) {
-          throw new Error("Groq style request failed");
+          console.error(
+            "Groq style error:",
+            stylePrompt.status,
+            styleData
+          );
+
+          throw new Error(
+            `Groq style request failed: ${stylePrompt.status}`
+          );
         }
 
         const newStyle =
           styleData.choices?.[0]?.message?.content?.trim();
 
         if (!newStyle) {
+          console.error("Empty style response:", styleData);
           throw new Error("Could not create new conversation style");
         }
 
+        // Сохраняем новый стиль на 30 дней
         await env.BOT_MEMORY.put(
           styleKey,
           newStyle,
@@ -180,7 +191,7 @@ export default {
       const groqData = await groqResponse.json().catch(() => ({}));
 
       if (!groqResponse.ok) {
-        console.error("Groq API error:", groqData);
+        console.error("Groq API error:", groqResponse.status, groqData);
 
         await sendTelegram(
           env.TELEGRAM_BOT_TOKEN,
