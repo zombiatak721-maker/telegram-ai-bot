@@ -36,6 +36,45 @@ export default {
 
       chatId = message.chat.id;
       const userText = message.text.trim();
+      const styleRequest =
+  /(?:общайся|разговаривай|говори|будь|отвечай)\s+(?:со мной\s+)?(?:как|более|менее|в стиле|по-другому|не так|без|максимально|чуть|немного)/i.test(userText);
+
+if (styleRequest) {
+  const stylePrompt = await fetch(GROQ_URL, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${env.GROQ_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      messages: [
+        {
+          role: "system",
+          content: "Ты определяешь персональный стиль общения AI-собеседника. По просьбе пользователя сформулируй новую настройку стиля одним коротким предложением. Сохраняй все пожелания пользователя. Не добавляй ничего от себя."
+        },
+        {
+          role: "user",
+          content: userText
+        }
+      ],
+      max_completion_tokens: 150
+    })
+  });
+
+  const styleData = await stylePrompt.json();
+  const newStyle = styleData.choices?.[0]?.message?.content?.trim();
+
+  if (newStyle) {
+    await env.BOT_MEMORY.put(styleKey, newStyle);
+    await sendTelegram(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "Понял! Меняю стиль общения. 😎\n\nТеперь: " + newStyle
+    );
+    return new Response("OK");
+  }
+}
       const styleKey = `style:${chatId}`;
       const savedStyle = await env.BOT_MEMORY.get(styleKey);
       const userStyle = savedStyle || "Общайся естественно и дружелюбно, подстраиваясь под пользователя.";
