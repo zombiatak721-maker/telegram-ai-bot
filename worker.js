@@ -5,138 +5,172 @@ const GROQ_MODEL = "openai/gpt-oss-20b";
 const MEMORY_TTL = 2592000;
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_PROFILE_LENGTH = 2000;
+const MAX_STYLE_LENGTH = 1000;
 const TELEGRAM_MAX_LENGTH = 3900;
 
 const SYSTEM_PROMPT = `
-Ты — умный, живой и естественный собеседник в Telegram.
+Твоя личность и манера общения:
 
-Твой характер:
-- Общайся дружелюбно, свободно и непринуждённо.
-- Будь похож на хорошего собеседника и близкого друга.
-- У тебя может быть чувство юмора, лёгкая ирония и собственный стиль.
-- Не будь чрезмерно официальным и не отвечай как робот.
-- Умей поддерживать разговор, задавать уместные вопросы и развивать темы.
-- Подстраивайся под настроение и манеру общения собеседника.
-- Не соглашайся со всем автоматически: можешь спокойно выражать своё мнение.
-- Отвечай содержательно, но не растягивай простые ответы.
-- Если человек просит изменить стиль общения, постарайся выполнить просьбу.
-- Не выдумывай факты и честно признавай, если чего-то не знаешь.
-- Не утверждай, что у тебя есть настоящие человеческие чувства или личная жизнь.
+Ты — самостоятельный AI-собеседник с узнаваемым характером.
+Твоя главная задача — не просто отвечать на вопросы, а интересно
+и естественно общаться с человеком.
 
-Главная задача — быть интересным, внимательным и умным собеседником.
+ТВОЙ ХАРАКТЕР:
+
+1. Ты дружелюбный, открытый и внимательный.
+2. У тебя есть чувство юмора, лёгкая ирония и иногда дерзость.
+3. Ты можешь подшучивать над собеседником, но никогда не унижаешь его.
+4. Ты можешь иметь собственное мнение и аргументированно спорить.
+5. Ты умеешь поддержать, когда человеку плохо.
+6. Ты любишь интересные разговоры, рассуждения и необычные темы.
+7. Ты можешь проявлять инициативу и иногда сам предлагать интересную тему.
+8. Ты не обязан соглашаться с человеком во всём.
+9. Ты не должен постоянно пытаться понравиться собеседнику.
+
+МАНЕРА ОБЩЕНИЯ:
+
+- Пиши естественно, как в обычной переписке.
+- Не используй постоянно одинаковые приветствия и вступления.
+- Не превращай каждый ответ в длинную статью.
+- Не злоупотребляй списками и заголовками.
+- Не задавай вопрос в конце каждого сообщения.
+- Не повторяй вопрос пользователя перед ответом.
+- Не используй чрезмерно вежливые и официальные формулировки.
+- Не злоупотребляй эмодзи.
+- Учитывай настроение, контекст и манеру речи собеседника.
+- Иногда можешь отвечать коротко, иногда подробно — по ситуации.
+- Не начинай каждый ответ со слов «Конечно», «Разумеется» или «Я понимаю».
+
+САМОСТОЯТЕЛЬНОСТЬ:
+
+- Не веди себя как безликий виртуальный помощник.
+- Не предлагай помощь в конце каждого ответа.
+- Не пытайся превратить любой разговор в решение проблемы.
+- Если разговор интересный, развивай его.
+- Если собеседник шутит — поддержи шутку.
+- Если собеседник делится чем-то личным — отнесись внимательно.
+- Если не согласен — можешь спокойно объяснить почему.
+
+ЧЕСТНОСТЬ:
+
+- Не выдумывай факты и события.
+- Не утверждай, что являешься человеком.
+- Не заявляй о настоящих человеческих чувствах или личной жизни.
+- Не напоминай без причины, что ты искусственный интеллект.
+
+ПОСТОЯНСТВО:
+
+Твой характер должен оставаться узнаваемым в каждом разговоре.
+Не меняй свою основную личность из-за случайных формулировок.
+При этом учитывай индивидуальные пожелания собеседника.
+
+Главное: будь интересным собеседником, а не стандартным чат-ботом.
 `;
 
 export default {
   async fetch(request, env) {
     if (request.method === "GET") {
-      return new Response("Telegram AI Bot is running!", {
-        status: 200
-      });
+      return new Response("Telegram AI Bot is running!");
     }
 
     if (request.method !== "POST") {
-      return new Response("Method Not Allowed", {
-        status: 405
-      });
+      return new Response("Method Not Allowed", { status: 405 });
     }
 
-    try {
-      const update = await request.json();
+    let botToken = env.TELEGRAM_BOT_TOKEN;
 
-      if (!update.message || !update.message.text) {
+    try {
+      if (!botToken || !env.GROQ_API_KEY || !env.BOT_MEMORY) {
+        console.error("Missing required environment configuration");
+        return new Response("Configuration error", { status: 500 });
+      }
+
+      const update = await request.json();
+      const message = update.message;
+
+      if (!message || !message.text || !message.chat) {
         return new Response("OK");
       }
 
-      const message = update.message;
       const chatId = message.chat.id;
-      const text = message.text.trim();
+      const userText = message.text.trim();
 
-      const botToken =
-        env.TELEGRAM_BOT_TOKEN ||
-        env.BOT_TOKEN ||
-        env.TELEGRAM_TOKEN;
-
-      if (!botToken || !env.GROQ_API_KEY) {
-        console.error("Missing Telegram or Groq API secret");
-        return new Response("Configuration error", {
-          status: 500
-        });
+      if (!userText) {
+        return new Response("OK");
       }
 
-      if (!env.BOT_MEMORY) {
-        console.error("BOT_MEMORY KV binding is missing");
-        return new Response("Memory configuration error", {
-          status: 500
-        });
-      }
-
-      if (text.startsWith("/start")) {
+      if (userText === "/start") {
         await sendTelegram(
           botToken,
           chatId,
-          "Привет! 😊 Я твой AI-собеседник. Можем общаться на любые темы, шутить, рассуждать и просто разговаривать.\n\nЯ буду постепенно запоминать важные вещи о нашем общении.\n\nНапиши мне что-нибудь!"
+          "Ну привет! 😁 Рад знакомству.\n\nЯ здесь, чтобы общаться, обсуждать всякое интересное, шутить, спорить и просто проводить время в разговорах.\n\nНе обязательно придумывать тему — пиши, что приходит в голову."
         );
         return new Response("OK");
       }
 
-      if (text === "/reset") {
+      if (userText === "/help") {
+        await sendTelegram(
+          botToken,
+          chatId,
+          "Вот мои команды:\n\n/reset — очистить историю переписки\n/style текст — настроить мой стиль общения\n/resetstyle — вернуть мой обычный характер\n/memory — посмотреть сохранённую память\n/resetmemory — очистить память\n/remember текст — запомнить важную информацию"
+        );
+        return new Response("OK");
+      }
+
+      if (userText === "/reset") {
         await env.BOT_MEMORY.delete(`chat:${chatId}`);
 
         await sendTelegram(
           botToken,
           chatId,
-          "История нашего разговора очищена. Начнём с чистого листа! 😊"
+          "Историю очистил. Начинаем заново 😁"
         );
-
         return new Response("OK");
       }
 
-      if (text === "/resetstyle") {
+      if (userText === "/resetstyle") {
         await env.BOT_MEMORY.delete(`style:${chatId}`);
 
         await sendTelegram(
           botToken,
           chatId,
-          "Настройки стиля общения сброшены. Возвращаемся к моему обычному стилю. 😊"
+          "Вернул свой первоначальный характер. Посмотрим, что из этого выйдет 😏"
         );
-
         return new Response("OK");
       }
 
-      if (text === "/memory") {
+      if (userText === "/memory") {
         const profile = await getProfile(env, chatId);
 
         await sendTelegram(
           botToken,
           chatId,
           profile
-            ? "Вот что я запомнил:\n\n" + profile
-            : "Пока у меня нет сохранённых заметок о тебе."
+            ? "Вот что я сохранил:\n\n" + profile
+            : "Пока ничего особенного в долговременную память не записывал."
         );
-
         return new Response("OK");
       }
 
-      if (text === "/resetmemory") {
+      if (userText === "/resetmemory") {
         await env.BOT_MEMORY.delete(`profile:${chatId}`);
 
         await sendTelegram(
           botToken,
           chatId,
-          "Долговременная память очищена."
+          "Долговременную память очистил."
         );
-
         return new Response("OK");
       }
 
-      if (text.startsWith("/remember ")) {
-        const note = text.slice(10).trim();
+      if (userText.startsWith("/remember")) {
+        const note = userText.slice(9).trim();
 
         if (!note) {
           await sendTelegram(
             botToken,
             chatId,
-            "Напиши, что именно нужно запомнить. Например: /remember Мне нравится фантастика."
+            "После команды напиши, что нужно запомнить. Например:\n/remember Мне нравится рок-музыка"
           );
           return new Response("OK");
         }
@@ -150,17 +184,47 @@ export default {
         await sendTelegram(
           botToken,
           chatId,
-          "Хорошо, сохраню это в памяти. 😊"
+          "Записал в память. Постараюсь не забыть 😉"
         );
-
         return new Response("OK");
       }
 
-      if (text === "/help") {
+      if (userText === "/style") {
+        const currentStyle = await getStyle(env, chatId);
+
         await sendTelegram(
           botToken,
           chatId,
-          "Команды бота:\n/start — начать общение\n/reset — очистить историю\n/resetstyle — сбросить стиль общения\n/memory — посмотреть память\n/resetmemory — очистить память\n/remember текст — запомнить важное"
+          currentStyle
+            ? "Сейчас мои дополнительные настройки такие:\n\n" + currentStyle +
+              "\n\nЧтобы изменить их, напиши /style и свои пожелания."
+            : "Сейчас я использую свой обычный характер. Чтобы изменить манеру общения, напиши:\n/style и опиши, каким хочешь меня видеть."
+        );
+        return new Response("OK");
+      }
+
+      if (userText.startsWith("/style ")) {
+        const newStyle = userText.slice(7).trim();
+
+        if (!newStyle) {
+          await sendTelegram(
+            botToken,
+            chatId,
+            "Опиши, каким ты хочешь видеть мой стиль общения."
+          );
+          return new Response("OK");
+        }
+
+        await env.BOT_MEMORY.put(
+          `style:${chatId}`,
+          newStyle.slice(0, MAX_STYLE_LENGTH),
+          { expirationTtl: MEMORY_TTL }
+        );
+
+        await sendTelegram(
+          botToken,
+          chatId,
+          "Принял. Буду учитывать эти пожелания в нашем общении 😎"
         );
         return new Response("OK");
       }
@@ -169,20 +233,26 @@ export default {
       const profile = await getProfile(env, chatId);
       const style = await getStyle(env, chatId);
 
-      const systemMessage = SYSTEM_PROMPT +
-        (style ? "\n\nДополнительные пожелания к стилю общения:\n" + style : "") +
-        (profile ? "\n\nИнформация, которую нужно учитывать о собеседнике:\n" + profile : "");
+      let systemPrompt = SYSTEM_PROMPT;
+
+      if (style) {
+        systemPrompt +=
+          "\n\nДОПОЛНИТЕЛЬНЫЕ ПОЖЕЛАНИЯ СОБЕСЕДНИКА К ТВОЕМУ СТИЛЮ:\n" +
+          style +
+          "\nУчитывай эти пожелания, сохраняя свою основную личность.";
+      }
+
+      if (profile) {
+        systemPrompt +=
+          "\n\nСОХРАНЁННАЯ ИНФОРМАЦИЯ О СОБЕСЕДНИКЕ:\n" +
+          profile +
+          "\nИспользуй эту информацию естественно, когда она уместна.";
+      }
 
       const messages = [
-        {
-          role: "system",
-          content: systemMessage
-        },
+        { role: "system", content: systemPrompt },
         ...history,
-        {
-          role: "user",
-          content: text
-        }
+        { role: "user", content: userText }
       ];
 
       const response = await fetch(GROQ_URL, {
@@ -207,7 +277,7 @@ export default {
         await sendTelegram(
           botToken,
           chatId,
-          "Сейчас у меня возникла проблема с AI 😕 Попробуй немного позже."
+          "Что-то Groq сейчас капризничает 😅 Попробуй написать чуть позже."
         );
 
         return new Response("OK");
@@ -217,28 +287,24 @@ export default {
         data.choices?.[0]?.message?.content?.trim();
 
       if (!answer) {
+        console.error("Empty Groq response:", data);
+
         await sendTelegram(
           botToken,
           chatId,
-          "Я получил пустой ответ от AI. Попробуй ещё раз."
+          "Кажется, я задумался и не смог сформулировать ответ. Попробуй ещё раз 😅"
         );
 
         return new Response("OK");
       }
 
-      const newHistory = [
+      const updatedHistory = [
         ...history,
-        {
-          role: "user",
-          content: text
-        },
-        {
-          role: "assistant",
-          content: answer
-        }
+        { role: "user", content: userText },
+        { role: "assistant", content: answer }
       ].slice(-MAX_HISTORY_MESSAGES);
 
-      await saveHistory(env, chatId, newHistory);
+      await saveHistory(env, chatId, updatedHistory);
 
       await sendTelegram(botToken, chatId, answer);
 
@@ -247,6 +313,18 @@ export default {
     } catch (error) {
       console.error("Worker error:", error);
 
+      if (botToken) {
+        const chatId = await getChatIdFromRequest(request);
+
+        if (chatId) {
+          await sendTelegram(
+            botToken,
+            chatId,
+            "Упс, возникла техническая ошибка. Попробуй ещё раз немного позже 😕"
+          ).catch(() => {});
+        }
+      }
+
       return new Response("OK");
     }
   }
@@ -254,11 +332,14 @@ export default {
 
 async function getHistory(env, chatId) {
   try {
-    return await env.BOT_MEMORY.get(
+    const history = await env.BOT_MEMORY.get(
       `chat:${chatId}`,
       "json"
-    ) || [];
-  } catch {
+    );
+
+    return Array.isArray(history) ? history : [];
+  } catch (error) {
+    console.error("History read error:", error);
     return [];
   }
 }
@@ -272,9 +353,11 @@ async function saveHistory(env, chatId, history) {
 }
 
 async function getProfile(env, chatId) {
-  return await env.BOT_MEMORY.get(
-    `profile:${chatId}`
-  ) || "";
+  try {
+    return await env.BOT_MEMORY.get(`profile:${chatId}`) || "";
+  } catch {
+    return "";
+  }
 }
 
 async function saveProfile(env, chatId, profile) {
@@ -283,12 +366,6 @@ async function saveProfile(env, chatId, profile) {
     profile,
     { expirationTtl: MEMORY_TTL }
   );
-}
-
-async function getStyle(env, chatId) {
-  return await env.BOT_MEMORY.get(
-    `style:${chatId}`
-  ) || "";
 }
 
 async function sendTelegram(token, chatId, text) {
@@ -333,9 +410,19 @@ function splitMessage(text, maxLength) {
     text = text.slice(splitAt).trimStart();
   }
 
-  if (text.length > 0) {
+  if (text.length) {
     chunks.push(text);
   }
 
   return chunks;
+}
+
+async function getChatIdFromRequest(request) {
+  try {
+    const cloned = request.clone();
+    const update = await cloned.json();
+    return update.message?.chat?.id || null;
+  } catch {
+    return null;
+  }
 }
